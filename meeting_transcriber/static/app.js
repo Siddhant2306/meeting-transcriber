@@ -1,3 +1,6 @@
+import { connectPcmSources, requestAudioInputs, stopAudioInputs } from "./audio_capture.js";
+import { createTranscriptView } from "./transcript_view.js";
+
 const source = document.querySelector("#source");
 const language = document.querySelector("#language");
 const consent = document.querySelector("#consent");
@@ -6,25 +9,21 @@ const stop = document.querySelector("#stop");
 const status = document.querySelector("#status");
 const error = document.querySelector("#error");
 const lines = document.querySelector("#lines");
-const downloadTranscript = document.querySelector("#download-transcript");
-let recorder;
-let stream;
-let chunks = [];
+const transcriptView = createTranscriptView(lines, document.querySelector("#download-transcript"));
+let audioInputs = [];
 let liveSocket;
 let liveContext;
-let liveSource;
-let liveCapture;
-let liveStream;
+let disconnectAudio;
+let sessionActive = false;
 let liveStopRequested = false;
 let liveEpoch = 0;
 let starting = false;
-const transcriptRows = [];
 
 function updateControls() {
   const transcriptBusy = Boolean(liveSocket && liveSocket.readyState !== WebSocket.CLOSED);
-  const sessionBusy = starting || recorder?.state === "recording" || transcriptBusy;
+  const sessionBusy = starting || sessionActive || transcriptBusy;
   record.disabled = !consent.checked || Boolean(sessionBusy);
-  stop.disabled = recorder?.state !== "recording";
+  stop.disabled = !sessionBusy || starting;
   source.disabled = Boolean(sessionBusy);
   language.disabled = Boolean(sessionBusy);
   consent.disabled = Boolean(sessionBusy);
@@ -32,93 +31,60 @@ function updateControls() {
 
 consent.addEventListener("change", updateControls);
 source.addEventListener("change", () => {
-  document.querySelector("#source-help").textContent = source.value === "tab"
-    ? "Share the meeting tab and enable tab audio in the browser prompt."
-    : "Allow microphone access when the browser asks.";
+  const help = {
+    "tab-mic": "Share the meeting tab with tab audio enabled, then allow microphone access. Your microphone is labeled ME.",
+    tab: "Share the meeting tab and enable tab audio in the browser prompt.",
+    microphone: "Allow microphone access. All speech from this input is labeled ME.",
+  };
+  document.querySelector("#source-help").textContent = help[source.value];
 });
 
 record.addEventListener("click", async () => {
-  if (starting || recorder?.state === "recording") return;
+  if (starting || sessionActive) return;
   starting = true;
+  sessionActive = true;
   updateControls();
   error.hidden = true;
-  chunks = [];
-  transcriptRows.length = 0;
-  downloadTranscript.disabled = true;
-  lines.replaceChildren(Object.assign(document.createElement("p"), { className: "empty", textContent: "Transcript lines will appear here." }));
+  transcriptView.reset();
   try {
-    stream = source.value === "tab"
-      ? await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
-      : await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-    if (!stream.getAudioTracks().length) throw new Error("No audio was shared. Start again and enable tab audio.");
-    // Display capture includes a video track by requirement; record its audio track only.
-    const recordingStream = new MediaStream(stream.getAudioTracks());
-    const mimeType = ["audio/webm;codecs=opus", "audio/webm"].find((type) => MediaRecorder.isTypeSupported(type));
-    recorder = new MediaRecorder(recordingStream, mimeType ? { mimeType } : undefined);
-    recorder.ondataavailable = ({ data }) => { if (data.size) chunks.push(data); };
-    recorder.onstop = saveRecording;
-    recorder.start(1000);
-    startLiveTranscript(stream);
-    stream.getTracks().forEach((track) => track.addEventListener("ended", () => {
-      if (recorder?.state === "recording") recorder.stop();
-    }));
-    status.textContent = "Recording meeting audio locally in this browser.";
+    audioInputs = await requestAudioInputs(source.value);
+    for (const { stream } of audioInputs) {
+      stream.getTracks().forEach((track) => track.addEventListener("ended", () => stopSession("Audio sharing ended.")));
+    }
+    startLiveTranscript(audioInputs);
+    status.textContent = "Starting live transcript. Meeting audio is not being recorded.";
     starting = false;
     updateControls();
   } catch (reason) {
-    stream?.getTracks().forEach((track) => track.stop());
-    stream = undefined;
-    error.textContent = reason instanceof Error ? reason.message : "Could not start recording.";
+    stopAudioInputs(audioInputs);
+    audioInputs = [];
+    sessionActive = false;
+    error.textContent = reason instanceof Error ? reason.message : "Could not start live transcription.";
     error.hidden = false;
-    status.textContent = "Recording did not start.";
+    status.textContent = "Live transcription did not start.";
     starting = false;
     updateControls();
   }
 });
 
-stop.addEventListener("click", () => {
-  stopLiveTranscript();
-  if (recorder?.state === "recording") recorder.stop();
-  stream?.getTracks().forEach((track) => track.stop());
-  updateControls();
-});
+stop.addEventListener("click", () => stopSession("Finishing transcript…"));
 
-downloadTranscript.addEventListener("click", () => {
-  if (!transcriptRows.length) return;
-  const content = transcriptRows.map((line) => `[${line.time}] ${line.speaker}: ${line.text}`).join("\n");
-  const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "meeting-transcript.txt";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-});
-
-function saveRecording() {
+function stopSession(message = "Finishing transcript…") {
+  sessionActive = false;
+  status.textContent = message;
+  stopAudioInputs(audioInputs);
   stopLiveTranscript();
-  const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
-  if (blob.size) {
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    const extension = recorder.mimeType.includes("ogg") ? "ogg" : recorder.mimeType.includes("mp4") ? "mp4" : "webm";
-    link.download = `meeting-recording-${new Date().toISOString().replaceAll(":", "-")}.${extension}`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    status.textContent = "Recording saved to your device.";
-  } else status.textContent = "Recording ended without audio data.";
-  stream?.getTracks().forEach((track) => track.stop());
   updateControls();
 }
 
-function startLiveTranscript(mediaStream) {
+function startLiveTranscript(inputs) {
   const epoch = ++liveEpoch;
   liveStopRequested = false;
-  void waitForModel(mediaStream, epoch);
+  void waitForModel(inputs, epoch);
 }
 
-async function waitForModel(mediaStream, epoch) {
-  while (epoch === liveEpoch && recorder?.state === "recording") {
+async function waitForModel(inputs, epoch) {
+  while (epoch === liveEpoch && sessionActive) {
     let modelStatus;
     try {
       const response = await fetch("/api/status", { cache: "no-store" });
@@ -130,14 +96,15 @@ async function waitForModel(mediaStream, epoch) {
     }
     if (epoch !== liveEpoch) return;
     if (modelStatus.status === "error") {
-      status.textContent = `${modelStatus.message || "The local model could not load."} Recording continues on this device.`;
+      status.textContent = modelStatus.message || "The local model could not load.";
+      stopSession("Transcription unavailable.");
       return;
     }
     if (modelStatus.status === "ready") break;
-    status.textContent = "Recording locally. Waiting for the GPU model to finish loading…";
+    status.textContent = "Waiting for the GPU model to finish loading…";
     await new Promise((resolve) => setTimeout(resolve, 1500));
   }
-  if (epoch !== liveEpoch || recorder?.state !== "recording") return;
+  if (epoch !== liveEpoch || !sessionActive) return;
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
   liveSocket = new WebSocket(`${scheme}//${location.host}/live?consent=yes&lang=${encodeURIComponent(language.value)}`);
   liveSocket.onmessage = async ({ data }) => {
@@ -153,12 +120,18 @@ async function waitForModel(mediaStream, epoch) {
         ERROR: update.detail || "Transcription error.",
       };
       status.textContent = labels[update.state] || update.detail || update.state;
-      if (update.state === "STOPPED") cleanupLiveTranscript();
+      if (update.state === "STOPPED") {
+        sessionActive = false;
+        cleanupLiveTranscript();
+        status.textContent = "Live transcript stopped.";
+      }
       return;
     }
     if (update.type === "unavailable") {
       document.querySelector(".model-state").textContent = "GPU model unavailable";
-      status.textContent = `${update.message} Recording continues on this device.`;
+      error.textContent = update.message || "Local transcription is unavailable.";
+      error.hidden = false;
+      stopSession("Transcription unavailable.");
       return;
     }
     if (update.type === "ready") {
@@ -166,35 +139,39 @@ async function waitForModel(mediaStream, epoch) {
         liveContext = new AudioContext({ sampleRate: update.sample_rate });
         await liveContext.resume();
         if (liveContext.sampleRate !== update.sample_rate) throw new Error("Browser could not open the local transcription audio format.");
-        await liveContext.audioWorklet.addModule("/static/pcm-capture.js");
-        liveCapture = new AudioWorkletNode(liveContext, "pcm-capture");
-        liveCapture.port.postMessage({ frameSamples: update.frame_samples });
-        liveCapture.port.postMessage({ enabled: true });
-        liveStream = mediaStream.clone();
-        liveSource = liveContext.createMediaStreamSource(liveStream);
-        liveSource.connect(liveCapture);
-        liveCapture.connect(liveContext.destination);
-        liveCapture.port.onmessage = ({ data: frame }) => {
-          if (frame.type === "pcm" && liveSocket?.readyState === WebSocket.OPEN) liveSocket.send(frame.buffer);
-        };
+        disconnectAudio = await connectPcmSources(
+          liveContext,
+          inputs,
+          update.frame_samples,
+          (inputId, pcm) => {
+            if (liveSocket?.readyState !== WebSocket.OPEN) return;
+            const packet = new Uint8Array(pcm.byteLength + 1);
+            packet[0] = inputId;
+            packet.set(new Uint8Array(pcm), 1);
+            liveSocket.send(packet);
+          },
+        );
         document.querySelector(".model-state").textContent = "Local model active";
-        status.textContent = "Recording locally and transcribing live.";
+        status.textContent = "Transcribing live. Meeting audio is not being recorded.";
       } catch (reason) {
         error.textContent = reason instanceof Error ? reason.message : "Could not start local transcript audio.";
         error.hidden = false;
-      stopLiveTranscript();
+        stopSession("Live transcription failed.");
       }
     }
-    if (update.type === "partial" || update.type === "final") window.meetingTranscript.update(update);
+    if (update.type === "partial" || update.type === "final") transcriptView.update(update);
     if (update.type === "error") {
       error.textContent = update.message || "Local transcription failed.";
       error.hidden = false;
     }
   };
   liveSocket.onerror = () => {
-    if (liveSocket?.readyState !== WebSocket.CLOSED) status.textContent = "Local transcript connection failed; recording continues.";
+    if (liveSocket?.readyState !== WebSocket.CLOSED) status.textContent = "Local transcript connection failed.";
   };
-  liveSocket.onclose = cleanupLiveTranscript;
+  liveSocket.onclose = () => {
+    sessionActive = false;
+    cleanupLiveTranscript();
+  };
 }
 
 function stopLiveTranscript() {
@@ -207,13 +184,11 @@ function stopLiveTranscript() {
 
 function cleanupLiveTranscript() {
   if (liveSocket && liveSocket.readyState < WebSocket.CLOSING) liveSocket.close();
-  liveCapture?.disconnect();
-  liveSource?.disconnect();
-  liveStream?.getTracks().forEach((track) => track.stop());
+  disconnectAudio?.();
+  disconnectAudio = undefined;
   if (liveContext && liveContext.state !== "closed") void liveContext.close();
-  liveCapture = undefined;
-  liveSource = undefined;
-  liveStream = undefined;
+  stopAudioInputs(audioInputs);
+  audioInputs = [];
   liveContext = undefined;
   updateControls();
 }
@@ -233,35 +208,6 @@ async function showModelStatus() {
     setTimeout(showModelStatus, 1500);
   }
 }
-
-// Local model adapters can use these helpers to paint streaming updates.
-window.meetingTranscript = {
-  update(update) {
-    if (lines.querySelector(".empty")) lines.replaceChildren();
-    const kind = update.kind || update.type;
-    let row = lines.querySelector(".line.pending");
-    if (!row) {
-      row = document.createElement("article");
-      row.className = `line${kind === "partial" ? " pending" : ""}`;
-      lines.append(row);
-    }
-    const speaker = row.querySelector("strong") || document.createElement("strong");
-    speaker.textContent = Number.isInteger(update.speaker_id) ? `Speaker ${update.speaker_id + 1}` : "Speaker";
-    const text = row.querySelector("p") || document.createElement("p");
-    text.textContent = update.text || "";
-    if (!speaker.parentElement) row.append(speaker);
-    if (!text.parentElement) row.append(text);
-    if (kind === "final") row.classList.remove("pending");
-    if (kind === "final" && update.text?.trim()) {
-      transcriptRows.push({
-        time: new Date().toLocaleTimeString(),
-        speaker: speaker.textContent,
-        text: update.text.trim(),
-      });
-      downloadTranscript.disabled = false;
-    }
-  },
-};
 
 updateControls();
 showModelStatus();

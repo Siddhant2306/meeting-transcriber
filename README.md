@@ -1,11 +1,11 @@
 # Meeting Transcript
 
-Standalone local meeting audio recording and live transcription app. Audio is processed by the locally loaded AI4Bharat IndicConformer model; there is no Gnani or cloud speech provider integration.
+Standalone live meeting transcription app. Audio is processed by locally loaded models and is not recorded or saved; there is no Gnani or cloud speech provider integration.
 
 ## What it does
 
-- Captures microphone audio or shared meeting tab audio in the browser.
-- Saves an audio-only local WebM recording when you stop.
+- Captures shared meeting-tab audio and the local microphone as separate live streams. The microphone stream is labeled `ME`.
+- Does not record or save meeting audio.
 - Downloads finalized transcript lines as a text file.
 - Streams audio to the localhost app for live IndicConformer CTC transcription.
 - Loads the model once at app startup, warms it up on CUDA, and keeps it resident.
@@ -32,9 +32,21 @@ Open http://127.0.0.1:8765. First model startup downloads model files to the Hug
 
 The live session state machine is `IDLE → CONNECTING → CAPTURING ↔ TRANSCRIBING → FINALIZING → STOPPED`. `ERROR` is terminal for that connection; retrying creates a new connection from `IDLE`. Transitions are validated in `meeting_transcriber/state_machine.py`.
 
+## Project layout
+
+- `meeting_transcriber/app.py` creates the FastAPI app and manages model startup and shutdown.
+- `meeting_transcriber/http_routes.py` serves the page and model status.
+- `meeting_transcriber/live.py` handles one live WebSocket session and routes tab and microphone audio.
+- `meeting_transcriber/transcription.py` segments audio and emits partial and final transcript updates.
+- `meeting_transcriber/speech_model.py` loads and runs IndicConformer on the GPU.
+- `meeting_transcriber/speaker_diarization.py` computes voice embeddings and matches speaker IDs.
+- `meeting_transcriber/config.py` contains shared model and audio settings.
+- `meeting_transcriber/state_machine.py` validates session state transitions.
+- `meeting_transcriber/static/app.js` coordinates page controls and the live connection; `audio_capture.js` handles browser audio, and `transcript_view.js` renders and downloads transcript lines.
+
 ## Speaker labels
 
-Speaker recognition uses SpeechBrain ECAPA embeddings to compare each finalized speech segment with voice centroids from the current session. Similar segments reuse a speaker number; a new voice gets the next number. The system does not know real names, and short utterances, background noise, or people speaking over one another can cause uncertain labels. First startup downloads the speaker model to the local model cache.
+Speaker recognition uses SpeechBrain ECAPA embeddings. Each tab-audio speaker keeps up to eight voice examples, so a later turn can match earlier speech even when a single averaged voice profile drifts. Speaker numbers reset each meeting. The microphone is labeled `ME` directly because its source is known. This improves repeated-speaker matching but cannot remove uncertainty from short utterances, noise, or overlapping speech. First startup downloads the speaker model to the local model cache.
 
 ## GPU setup
 
