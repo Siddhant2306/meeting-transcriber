@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#101316" />
+    <title>Meeting Transcriber</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header>
+        <p class="eyebrow">LOCAL MEETING WORKSPACE</p>
+        <h1>Meeting Transcriber</h1>
+        <p class="intro">Record meeting audio locally and see a live transcript in the selected Indic language.</p>
+      </header>
+
+      <section class="card setup" aria-labelledby="setup-title">
+        <h2 id="setup-title">Meeting audio</h2>
+        <label for="source">Audio source</label>
+        <select id="source">
+          <option value="tab">Shared meeting tab or window</option>
+          <option value="microphone">Microphone</option>
+        </select>
+        <p id="source-help" class="help">Share the meeting tab and enable tab audio in the browser prompt.</p>
+        <label for="language">Meeting language</label>
+        <select id="language">
+          <option value="hi">Hindi</option><option value="as">Assamese</option><option value="bn">Bengali</option><option value="brx">Bodo</option><option value="doi">Dogri</option><option value="gu">Gujarati</option><option value="kn">Kannada</option><option value="kok">Konkani</option><option value="ks">Kashmiri</option><option value="mai">Maithili</option><option value="ml">Malayalam</option><option value="mni">Manipuri</option><option value="mr">Marathi</option><option value="ne">Nepali</option><option value="or">Odia</option><option value="pa">Punjabi</option><option value="sa">Sanskrit</option><option value="sat">Santali</option><option value="sd">Sindhi</option><option value="ta">Tamil</option><option value="te">Telugu</option><option value="ur">Urdu</option>
+        </select>
+        <label class="consent"><input id="consent" type="checkbox" /> I have told everyone that this meeting is being recorded and transcribed.</label>
+        <div class="actions">
+          <button id="record" class="primary" disabled>Start recording</button>
+          <button id="stop" class="danger" disabled>Stop and save audio</button>
+        </div>
+        <p id="status" class="status" role="status">Ready to record.</p>
+        <p id="error" class="error" role="alert" hidden></p>
+      </section>
+
+      <section class="card transcript" aria-labelledby="transcript-title">
+        <div class="section-heading">
+          <div><p class="eyebrow">LIVE SPEECH RECOGNITION</p><h2 id="transcript-title">Transcript</h2></div>
+          <span class="model-state">Loading local model…</span>
+        </div>
+        <p class="help">Audio stays on this machine. IndicConformer transcribes on the GPU, while a local speaker recognition model groups voices as Speaker 1, Speaker 2, and so on. IDs are consistent during one meeting; very short or overlapping speech may be uncertain.</p>
+        <div id="lines" class="lines" aria-live="polite"><p class="empty">Transcript lines will appear here.</p></div>
+        <button id="download-transcript" class="outline" disabled>Download transcript</button>
+      </section>
+      <footer>Meeting audio recordings and transcript downloads are saved to your device.</footer>
+    </main>
+    <script type="module" src="/static/app.js"></script>
+  </body>
+</html>

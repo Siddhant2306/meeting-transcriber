@@ -1,0 +1,31 @@
+:root { color-scheme: dark; font-family: Inter, "Segoe UI", sans-serif; background: #101316; color: #f3f0e9; }
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; background: radial-gradient(ellipse at 75% 0%, #272238, transparent 38%), #101316; }
+.shell { width: min(860px, calc(100% - 32px)); margin: 0 auto; padding: 54px 0 32px; }
+.eyebrow { margin: 0 0 8px; color: #b8a5e4; font-size: .72rem; font-weight: 700; letter-spacing: .13em; }
+h1 { margin: 0; font: 500 clamp(2.5rem, 8vw, 4.1rem)/1.02 Georgia, serif; }
+h2 { margin: 0 0 18px; font: 500 1.7rem Georgia, serif; }
+.intro { max-width: 620px; margin: 16px 0 30px; color: #bdc0c4; line-height: 1.65; }
+.card { border: 1px solid #303239; border-radius: 18px; background: rgb(22 24 29 / 92%); padding: 24px; margin: 16px 0; }
+label { display: block; margin: 14px 0 8px; color: #e1ded8; font-weight: 600; }
+select { width: 100%; padding: 12px; border: 1px solid #444650; border-radius: 9px; background: #111318; color: inherit; }
+.help, footer { color: #999da5; font-size: .9rem; line-height: 1.55; }
+.consent { display: flex; gap: 10px; align-items: flex-start; margin: 20px 0; font-weight: 400; line-height: 1.45; }
+.consent input { margin-top: 4px; accent-color: #b8a5e4; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+button { border: 1px solid #55515f; border-radius: 9px; padding: 11px 16px; background: transparent; color: inherit; font-weight: 650; cursor: pointer; }
+button.primary { background: #b8a5e4; color: #17131f; border-color: #b8a5e4; }
+button.danger { background: #562b35; border-color: #874454; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+.status { margin: 18px 0 0; color: #c5bfd5; }
+.error { color: #ffa8ae; }
+.section-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: center; }
+.section-heading h2 { margin: 0; }
+.model-state { border: 1px solid #544a68; border-radius: 99px; padding: 7px 11px; color: #cbbbea; font-size: .8rem; }
+.lines { margin-top: 22px; border-top: 1px solid #303239; min-height: 140px; padding-top: 12px; }
+.empty { color: #747983; }
+.line { padding: 12px 2px; border-bottom: 1px solid #282a30; }
+.line strong { color: #c7b6ed; font-size: .88rem; }
+.line p { margin: 7px 0 0; line-height: 1.55; }
+footer { padding: 4px 4px 30px; }
+@media (max-width: 520px) { .shell { padding-top: 34px; } .card { padding: 18px; } }
