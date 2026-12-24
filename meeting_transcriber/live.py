@@ -13,7 +13,7 @@ router = APIRouter()
 
 @router.websocket("/live")
 async def live_transcript(socket: WebSocket):
-    language = socket.query_params.get("lang", "hi")
+    language = socket.query_params.get("language", "hi")
     origin = socket.headers.get("origin", "")
     host = socket.headers.get("host", "")
     if socket.query_params.get("consent") != "yes" or (
@@ -31,6 +31,11 @@ async def live_transcript(socket: WebSocket):
     await transition(TranscriptState.CONNECTING, "Opening local transcript stream")
     application = socket.app
     transcriber = application.state.transcriber
+    if language not in SUPPORTED_LANGUAGES:
+        await transition(TranscriptState.ERROR, "Unsupported IndicConformer language")
+        await socket.send_json({"type": "unavailable", "message": "Select one of the supported Indic languages."})
+        await socket.close(code=1008)
+        return
     if application.state.model_status != "ready" or transcriber is None:
         await transition(TranscriptState.ERROR, "Local model is unavailable")
         await socket.send_json({
@@ -39,16 +44,13 @@ async def live_transcript(socket: WebSocket):
         })
         await socket.close(code=1013)
         return
-    if language not in SUPPORTED_LANGUAGES:
-        await transition(TranscriptState.ERROR, "Unsupported language")
-        await socket.send_json({"type": "unavailable", "message": "Choose a supported Indic language."})
-        await socket.close(code=1008)
-        return
-
+    # Each queue holds about 58 seconds of 32 ms frames, absorbing short
+    # inference bursts without stopping the live session.
     audio_queues: dict[int, asyncio.Queue[bytes | None]] = {
-        0: asyncio.Queue(maxsize=600),
-        1: asyncio.Queue(maxsize=600),
+        0: asyncio.Queue(maxsize=1800),
+        1: asyncio.Queue(maxsize=1800),
     }
+    overrun_warned: set[int] = set()
     event_lock = asyncio.Lock()
 
     async def audio_frames(queue: asyncio.Queue[bytes | None]):
@@ -69,6 +71,7 @@ async def live_transcript(socket: WebSocket):
                     "speaker_id": update.speaker_id if stream_id == 0 else None,
                     "speaker": "ME" if stream_id == 1 else None,
                     "stream_id": stream_id,
+                    "source_language": update.source_language,
                 })
                 if machine.state == TranscriptState.TRANSCRIBING:
                     await transition(TranscriptState.CAPTURING, "Waiting for more speech")
@@ -102,9 +105,17 @@ async def live_transcript(socket: WebSocket):
                 try:
                     audio_queues[stream_id].put_nowait(data[1:])
                 except asyncio.QueueFull:
-                    await transition(TranscriptState.ERROR, "Audio processing fell behind")
-                    await socket.send_json({"type": "error", "message": "Local transcription fell behind. Stop and restart."})
-                    return
+                    # Drop one oldest 32 ms frame and keep the connection alive.
+                    with contextlib.suppress(asyncio.QueueEmpty):
+                        audio_queues[stream_id].get_nowait()
+                    audio_queues[stream_id].put_nowait(data[1:])
+                    if stream_id not in overrun_warned:
+                        overrun_warned.add(stream_id)
+                        async with event_lock:
+                            await socket.send_json({
+                                "type": "warning",
+                                "message": "Audio processing is behind; a small amount of audio may be skipped."
+                            })
             elif message.get("text") == "stop":
                 await transition(TranscriptState.FINALIZING, "Finishing the current transcript line")
                 await finish_streams()

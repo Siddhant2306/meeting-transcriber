@@ -45,6 +45,9 @@ record.addEventListener("click", async () => {
   sessionActive = true;
   updateControls();
   error.hidden = true;
+  status.textContent = source.value === "tab-mic" || source.value === "tab"
+    ? "Choose the meeting tab and enable Share tab audio in the browser prompt…"
+    : "Requesting microphone access…";
   transcriptView.reset();
   try {
     audioInputs = await requestAudioInputs(source.value);
@@ -88,6 +91,7 @@ async function waitForModel(inputs, epoch) {
     let modelStatus;
     try {
       const response = await fetch("/api/status", { cache: "no-store" });
+      if (!response.ok) throw new Error(`Status request failed (${response.status}).`);
       modelStatus = await response.json();
     } catch {
       status.textContent = "Waiting for the local model service…";
@@ -101,12 +105,15 @@ async function waitForModel(inputs, epoch) {
       return;
     }
     if (modelStatus.status === "ready") break;
-    status.textContent = "Waiting for the GPU model to finish loading…";
+    status.textContent = "Audio is ready. Waiting for the local models to finish loading…";
     await new Promise((resolve) => setTimeout(resolve, 1500));
   }
   if (epoch !== liveEpoch || !sessionActive) return;
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-  liveSocket = new WebSocket(`${scheme}//${location.host}/live?consent=yes&lang=${encodeURIComponent(language.value)}`);
+  liveSocket = new WebSocket(`${scheme}//${location.host}/live?consent=yes&language=${encodeURIComponent(language.value)}`);
+  liveSocket.onopen = () => {
+    if (epoch === liveEpoch && sessionActive) status.textContent = "Connected to the local app. Starting audio capture…";
+  };
   liveSocket.onmessage = async ({ data }) => {
     let update;
     try { update = JSON.parse(data); } catch { return; }
@@ -160,13 +167,25 @@ async function waitForModel(inputs, epoch) {
       }
     }
     if (update.type === "partial" || update.type === "final") transcriptView.update(update);
+    if (update.type === "unsupported") {
+      error.textContent = update.source_language === "unknown"
+        ? "Could not confidently detect the spoken language. Try a longer, clearer speech segment."
+        : `Could not transcribe detected language '${update.source_language || "unknown"}'.`;
+      error.hidden = false;
+    }
+    if (update.type === "warning") {
+      error.textContent = update.message || "Audio processing is behind.";
+      error.hidden = false;
+    }
     if (update.type === "error") {
       error.textContent = update.message || "Local transcription failed.";
       error.hidden = false;
     }
   };
   liveSocket.onerror = () => {
-    if (liveSocket?.readyState !== WebSocket.CLOSED) status.textContent = "Local transcript connection failed.";
+    error.textContent = "Could not connect to the local transcription server. Check that it is running at 127.0.0.1:8765.";
+    error.hidden = false;
+    status.textContent = "Live transcription did not start.";
   };
   liveSocket.onclose = () => {
     sessionActive = false;
@@ -200,11 +219,12 @@ async function showModelStatus() {
     const model = await response.json();
     badge.textContent = model.status === "ready"
       ? `GPU ready · ${model.device} · ${model.vram_total_gb} GB`
-      : model.status === "loading" ? "Loading model onto GPU…" : "GPU model unavailable";
-    badge.title = model.message || "IndicConformer 600M";
-    if (model.status === "loading") setTimeout(showModelStatus, 1500);
-  } catch {
+      : model.status === "loading" ? "Loading local models…" : "Local model unavailable";
+    badge.title = model.message || `IndicConformer ASR`;
+    if (model.status !== "ready") setTimeout(showModelStatus, 1500);
+  } catch (reason) {
     badge.textContent = "Waiting for local app…";
+    badge.title = reason instanceof Error ? reason.message : "Status endpoint unavailable";
     setTimeout(showModelStatus, 1500);
   }
 }

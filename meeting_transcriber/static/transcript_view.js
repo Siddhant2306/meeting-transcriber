@@ -1,8 +1,12 @@
 export function createTranscriptView(lines, downloadButton) {
   const rows = [];
+  const pendingRows = new Map();
+  let activeRow = null;
 
   function reset() {
     rows.length = 0;
+    pendingRows.clear();
+    activeRow = null;
     downloadButton.disabled = true;
     lines.replaceChildren(Object.assign(document.createElement("p"), {
       className: "empty",
@@ -14,37 +18,66 @@ export function createTranscriptView(lines, downloadButton) {
     if (lines.querySelector(".empty")) lines.replaceChildren();
     const kind = update.kind || update.type;
     const streamId = String(update.stream_id ?? "default");
-    let row = [...lines.querySelectorAll(".line.pending")]
-      .find((item) => item.dataset.streamId === streamId);
-    if (!row) {
-      row = document.createElement("article");
-      row.className = `line${kind === "partial" ? " pending" : ""}`;
-      row.dataset.streamId = streamId;
-      lines.append(row);
-    }
-    let speaker = row.querySelector("strong");
-    if (!speaker) {
-      speaker = document.createElement("strong");
-      row.append(speaker);
-    }
-    speaker.textContent = update.speaker || (Number.isInteger(update.speaker_id)
+    const label = update.speaker || (Number.isInteger(update.speaker_id)
       ? `Speaker ${update.speaker_id + 1}`
       : "Speaker");
-    let text = row.querySelector("p");
-    if (!text) {
-      text = document.createElement("p");
-      row.append(text);
+    const textValue = update.text?.trim();
+    if (!textValue) return;
+
+    if (kind === "partial") {
+      let row = pendingRows.get(streamId);
+      if (!row) {
+        row = makeRow(streamId, label, textValue, true);
+        pendingRows.set(streamId, row);
+      } else {
+        row.speaker.textContent = label;
+        row.text.textContent = textValue;
+      }
+      return;
     }
-    text.textContent = update.text || "";
-    if (kind === "final") row.classList.remove("pending");
-    if (kind === "final" && update.text?.trim()) {
-      rows.push({
+    if (kind !== "final") return;
+
+    const pending = pendingRows.get(streamId);
+    pendingRows.delete(streamId);
+    if (activeRow?.speakerLabel === label) {
+      activeRow.textValue += ` ${textValue}`;
+      activeRow.text.textContent = activeRow.textValue;
+      pending?.element.remove();
+      rows[activeRow.rowIndex].text = activeRow.textValue;
+    } else {
+      const row = pending || makeRow(streamId, label, textValue, false);
+      row.element.classList.remove("pending");
+      row.speaker.textContent = label;
+      row.text.textContent = textValue;
+      const transcriptRow = {
         time: new Date().toLocaleTimeString(),
-        speaker: speaker.textContent,
-        text: update.text.trim(),
-      });
+        speaker: label,
+        text: textValue,
+      };
+      rows.push(transcriptRow);
+      activeRow = {
+        speakerLabel: label,
+        textValue,
+        text: row.text,
+        rowIndex: rows.length - 1,
+      };
+    }
+    if (rows.length) {
       downloadButton.disabled = false;
     }
+  }
+
+  function makeRow(streamId, label, textValue, pending) {
+    const element = document.createElement("article");
+    element.className = `line${pending ? " pending" : ""}`;
+    element.dataset.streamId = streamId;
+    const speaker = document.createElement("strong");
+    speaker.textContent = label;
+    const text = document.createElement("p");
+    text.textContent = textValue;
+    element.append(speaker, text);
+    lines.append(element);
+    return { element, speaker, text };
   }
 
   function download() {
