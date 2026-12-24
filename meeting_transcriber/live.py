@@ -1,7 +1,8 @@
-"""WebSocket lifecycle and audio stream routing for live transcription."""
+"""WebSocket lifecycle for a single live microphone transcription stream."""
 
 import asyncio
 import contextlib
+import logging
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -9,6 +10,7 @@ from .config import FRAME_SAMPLES, SAMPLE_RATE, SUPPORTED_LANGUAGES
 from .state_machine import TranscriptState, TranscriptStateMachine
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 @router.websocket("/live")
@@ -22,6 +24,7 @@ async def live_transcript(socket: WebSocket):
         await socket.close(code=1008)
         return
     await socket.accept()
+    logger.info("microphone session opened language=%s", language)
     machine = TranscriptStateMachine()
 
     async def transition(target: TranscriptState, detail: str = "") -> None:
@@ -44,73 +47,75 @@ async def live_transcript(socket: WebSocket):
         })
         await socket.close(code=1013)
         return
-    # Each queue holds about 58 seconds of 32 ms frames, absorbing short
-    # inference bursts without stopping the live session.
-    audio_queues: dict[int, asyncio.Queue[bytes | None]] = {
-        0: asyncio.Queue(maxsize=1800),
-        1: asyncio.Queue(maxsize=1800),
-    }
-    overrun_warned: set[int] = set()
-    event_lock = asyncio.Lock()
 
-    async def audio_frames(queue: asyncio.Queue[bytes | None]):
+    audio_queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=1800)
+    event_lock = asyncio.Lock()
+    overrun_warned = False
+    received_frames = 0
+
+    async def audio_frames():
         while True:
-            frame = await queue.get()
+            frame = await audio_queue.get()
             if frame is None:
                 return
             yield frame
 
-    async def recognize(stream_id: int):
-        async for update in transcriber.events(audio_frames(audio_queues[stream_id]), language):
+    async def recognize():
+        async for update in transcriber.events(audio_frames(), language):
+            logger.info("sending transcript update kind=%s chars=%d", update.kind, len(update.text))
             async with event_lock:
                 if machine.state == TranscriptState.CAPTURING:
                     await transition(TranscriptState.TRANSCRIBING, update.kind)
                 await socket.send_json({
                     "type": update.kind,
                     "text": update.text,
-                    "speaker_id": update.speaker_id if stream_id == 0 else None,
-                    "speaker": "ME" if stream_id == 1 else None,
-                    "stream_id": stream_id,
+                    "speaker": "ME",
+                    "stream_id": 1,
                     "source_language": update.source_language,
                 })
                 if machine.state == TranscriptState.TRANSCRIBING:
                     await transition(TranscriptState.CAPTURING, "Waiting for more speech")
 
-    tasks = [asyncio.create_task(recognize(stream_id)) for stream_id in (0, 1)]
+    task = asyncio.create_task(recognize())
 
-    async def finish_streams():
-        await asyncio.gather(*(queue.put(None) for queue in audio_queues.values()))
-        await asyncio.gather(*tasks)
+    async def finish_stream():
+        await audio_queue.put(None)
+        await task
 
     try:
         await socket.send_json({"type": "ready", "sample_rate": SAMPLE_RATE, "frame_samples": FRAME_SAMPLES})
-        await transition(TranscriptState.CAPTURING, "Live audio is being transcribed")
+        await transition(TranscriptState.CAPTURING, "Live microphone audio is being transcribed")
         while True:
-            if all(task.done() for task in tasks):
-                await asyncio.gather(*tasks)
+            if task.done():
+                await task
                 return
             message = await socket.receive()
             if message["type"] == "websocket.disconnect":
                 machine.transition(TranscriptState.FINALIZING)
-                await finish_streams()
+                await finish_stream()
                 machine.transition(TranscriptState.STOPPED)
                 return
             data = message.get("bytes")
             if data is not None:
-                if len(data) != 1025 or data[0] not in audio_queues:
-                    await transition(TranscriptState.ERROR, "Invalid audio frame size")
-                    await socket.send_json({"type": "error", "message": "Invalid tagged audio frame."})
+                if len(data) != 1025 or data[0] != 1:
+                    await transition(TranscriptState.ERROR, "Invalid microphone frame size")
+                    await socket.send_json({"type": "error", "message": "Invalid microphone audio frame."})
                     return
-                stream_id = data[0]
+                received_frames += 1
+                if received_frames == 1 or received_frames % 100 == 0:
+                    logger.info(
+                        "microphone PCM received frames=%d queue=%d language=%s",
+                        received_frames, audio_queue.qsize(), language,
+                    )
                 try:
-                    audio_queues[stream_id].put_nowait(data[1:])
+                    audio_queue.put_nowait(data[1:])
                 except asyncio.QueueFull:
-                    # Drop one oldest 32 ms frame and keep the connection alive.
                     with contextlib.suppress(asyncio.QueueEmpty):
-                        audio_queues[stream_id].get_nowait()
-                    audio_queues[stream_id].put_nowait(data[1:])
-                    if stream_id not in overrun_warned:
-                        overrun_warned.add(stream_id)
+                        audio_queue.get_nowait()
+                    audio_queue.put_nowait(data[1:])
+                    logger.warning("microphone PCM queue overflow frames=%d", received_frames)
+                    if not overrun_warned:
+                        overrun_warned = True
                         async with event_lock:
                             await socket.send_json({
                                 "type": "warning",
@@ -118,7 +123,7 @@ async def live_transcript(socket: WebSocket):
                             })
             elif message.get("text") == "stop":
                 await transition(TranscriptState.FINALIZING, "Finishing the current transcript line")
-                await finish_streams()
+                await finish_stream()
                 await transition(TranscriptState.STOPPED, "Transcript stopped")
                 return
     except WebSocketDisconnect:
@@ -127,14 +132,15 @@ async def live_transcript(socket: WebSocket):
                 machine.transition(TranscriptState.FINALIZING)
             machine.transition(TranscriptState.STOPPED)
     except Exception as exc:
+        logger.exception("microphone transcription session failed")
         if machine.state not in {TranscriptState.ERROR, TranscriptState.STOPPED}:
             await transition(TranscriptState.ERROR, "Transcription failed")
         with contextlib.suppress(Exception):
             await socket.send_json({"type": "error", "message": str(exc) or "Live transcription failed."})
     finally:
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        with contextlib.suppress(RuntimeError):
+        logger.info("microphone session closed frames=%d", received_frames)
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        with contextlib.suppress(RuntimeError, WebSocketDisconnect):
             await socket.close()

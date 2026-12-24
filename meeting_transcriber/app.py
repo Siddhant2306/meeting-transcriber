@@ -1,6 +1,7 @@
 """Small localhost web app for live meeting transcription without audio recording."""
 
 import asyncio
+import logging
 import contextlib
 from pathlib import Path
 from contextlib import asynccontextmanager
@@ -11,6 +12,8 @@ from fastapi.staticfiles import StaticFiles
 from .http_routes import router as http_router
 from .live import router as live_router
 from .transcription import create_transcriber
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 ROOT = Path(__file__).resolve().parent
 

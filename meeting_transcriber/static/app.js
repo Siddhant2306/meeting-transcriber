@@ -1,9 +1,7 @@
-import { connectPcmSources, requestAudioInputs, stopAudioInputs } from "./audio_capture.js";
+import { connectPcmSources, requestAudioInputs, stopAudioInputs } from "./audio_capture.js?v=2";
 import { createTranscriptView } from "./transcript_view.js";
 
-const source = document.querySelector("#source");
 const language = document.querySelector("#language");
-const consent = document.querySelector("#consent");
 const record = document.querySelector("#record");
 const stop = document.querySelector("#stop");
 const status = document.querySelector("#status");
@@ -18,26 +16,15 @@ let sessionActive = false;
 let liveStopRequested = false;
 let liveEpoch = 0;
 let starting = false;
+let sentFrames = 0;
 
 function updateControls() {
   const transcriptBusy = Boolean(liveSocket && liveSocket.readyState !== WebSocket.CLOSED);
   const sessionBusy = starting || sessionActive || transcriptBusy;
-  record.disabled = !consent.checked || Boolean(sessionBusy);
+  record.disabled = Boolean(sessionBusy);
   stop.disabled = !sessionBusy || starting;
-  source.disabled = Boolean(sessionBusy);
   language.disabled = Boolean(sessionBusy);
-  consent.disabled = Boolean(sessionBusy);
 }
-
-consent.addEventListener("change", updateControls);
-source.addEventListener("change", () => {
-  const help = {
-    "tab-mic": "Share the meeting tab with tab audio enabled, then allow microphone access. Your microphone is labeled ME.",
-    tab: "Share the meeting tab and enable tab audio in the browser prompt.",
-    microphone: "Allow microphone access. All speech from this input is labeled ME.",
-  };
-  document.querySelector("#source-help").textContent = help[source.value];
-});
 
 record.addEventListener("click", async () => {
   if (starting || sessionActive) return;
@@ -45,17 +32,15 @@ record.addEventListener("click", async () => {
   sessionActive = true;
   updateControls();
   error.hidden = true;
-  status.textContent = source.value === "tab-mic" || source.value === "tab"
-    ? "Choose the meeting tab and enable Share tab audio in the browser prompt…"
-    : "Requesting microphone access…";
+  status.textContent = "Requesting microphone access…";
   transcriptView.reset();
   try {
-    audioInputs = await requestAudioInputs(source.value);
+    audioInputs = await requestAudioInputs();
     for (const { stream } of audioInputs) {
-      stream.getTracks().forEach((track) => track.addEventListener("ended", () => stopSession("Audio sharing ended.")));
+      stream.getTracks().forEach((track) => track.addEventListener("ended", () => stopSession("Microphone was disconnected.")));
     }
     startLiveTranscript(audioInputs);
-    status.textContent = "Starting live transcript. Meeting audio is not being recorded.";
+    status.textContent = "Starting live microphone transcription. Audio is not being saved.";
     starting = false;
     updateControls();
   } catch (reason) {
@@ -120,7 +105,7 @@ async function waitForModel(inputs, epoch) {
     if (update.type === "state") {
       const labels = {
         CONNECTING: "Connecting to local transcription…",
-        CAPTURING: "Monitoring meeting audio for speech.",
+        CAPTURING: "Listening to microphone for speech.",
         TRANSCRIBING: "Transcribing speech locally…",
         FINALIZING: "Finishing the current transcript line…",
         STOPPED: "Transcription stopped.",
@@ -150,23 +135,31 @@ async function waitForModel(inputs, epoch) {
           liveContext,
           inputs,
           update.frame_samples,
-          (inputId, pcm) => {
+          (inputId, pcm, rms) => {
             if (liveSocket?.readyState !== WebSocket.OPEN) return;
             const packet = new Uint8Array(pcm.byteLength + 1);
             packet[0] = inputId;
             packet.set(new Uint8Array(pcm), 1);
             liveSocket.send(packet);
+            sentFrames += 1;
+            if (sentFrames === 1 || sentFrames % 100 === 0) {
+              console.info(`[audio] sent ${sentFrames} PCM frames; rms=${rms.toFixed(4)}`);
+              status.textContent = `Microphone active · level ${(rms * 100).toFixed(1)}%`;
+            }
           },
         );
         document.querySelector(".model-state").textContent = "Local model active";
-        status.textContent = "Transcribing live. Meeting audio is not being recorded.";
+        status.textContent = "Transcribing microphone audio live. Audio is not saved.";
       } catch (reason) {
         error.textContent = reason instanceof Error ? reason.message : "Could not start local transcript audio.";
         error.hidden = false;
         stopSession("Live transcription failed.");
       }
     }
-    if (update.type === "partial" || update.type === "final") transcriptView.update(update);
+    if (update.type === "partial" || update.type === "final") {
+      console.info(`[transcript] ${update.type}: ${update.text?.length || 0} characters`);
+      transcriptView.update(update);
+    }
     if (update.type === "unsupported") {
       error.textContent = update.source_language === "unknown"
         ? "Could not confidently detect the spoken language. Try a longer, clearer speech segment."

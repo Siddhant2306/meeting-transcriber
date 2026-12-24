@@ -10,26 +10,19 @@
   <body>
     <main class="shell">
       <header>
-        <p class="eyebrow">LOCAL MEETING WORKSPACE</p>
+        <p class="eyebrow">LOCAL TRANSCRIPTION</p>
         <h1>Meeting Transcriber</h1>
-        <p class="intro">Transcribe meeting audio live in the selected Indic language. Audio is not recorded or saved.</p>
+        <p class="intro">Transcribe microphone audio live in the selected Indic language. Audio is not recorded or saved.</p>
       </header>
 
       <section class="card setup" aria-labelledby="setup-title">
-        <h2 id="setup-title">Meeting audio</h2>
-        <label for="source">Audio source</label>
-        <select id="source">
-          <option value="tab-mic">Meeting tab and my microphone</option>
-          <option value="tab">Meeting tab only</option>
-          <option value="microphone">My microphone only</option>
-        </select>
-        <p id="source-help" class="help">Share the meeting tab with tab audio enabled, then allow microphone access. Your microphone is labeled ME.</p>
-        <label for="language">Meeting language</label>
+        <h2 id="setup-title">Microphone</h2>
+        <p class="help">Allow microphone access to start live transcription. Audio is processed locally and is not saved.</p>
+        <label for="language">Spoken language</label>
         <select id="language">
           <option value="hi">Hindi</option><option value="as">Assamese</option><option value="bn">Bengali</option><option value="brx">Bodo</option><option value="doi">Dogri</option><option value="gu">Gujarati</option><option value="kn">Kannada</option><option value="kok">Konkani</option><option value="ks">Kashmiri</option><option value="mai">Maithili</option><option value="ml">Malayalam</option><option value="mni">Manipuri</option><option value="mr">Marathi</option><option value="ne">Nepali</option><option value="or">Odia</option><option value="pa">Punjabi</option><option value="sa">Sanskrit</option><option value="sat">Santali</option><option value="sd">Sindhi</option><option value="ta">Tamil</option><option value="te">Telugu</option><option value="ur">Urdu</option>
         </select>
         <p class="help">Select the spoken Indic language. Transcription runs directly through the local AI4Bharat IndicConformer model.</p>
-        <label class="consent"><input id="consent" type="checkbox" /> I have told everyone that this meeting audio is being transcribed. Check this box to enable Start live transcript.</label>
         <div class="actions">
           <button id="record" class="primary" disabled>Start live transcript</button>
           <button id="stop" class="danger" disabled>Stop transcription</button>
@@ -43,12 +36,12 @@
           <div><p class="eyebrow">LIVE SPEECH RECOGNITION</p><h2 id="transcript-title">Transcript</h2></div>
           <span class="model-state">Checking local models…</span>
         </div>
-        <p class="help">Audio is processed live on this machine and is not recorded. Transcription runs directly through the selected IndicConformer language. Your microphone is labeled ME; voices from the shared meeting tab are grouped as Speaker 1, Speaker 2, and so on. Consecutive turns from the same speaker stay in one paragraph.</p>
+        <p class="help">Audio is processed live on this machine and is not recorded. Transcription runs directly through the selected IndicConformer language. Microphone speech is labeled ME; draft text updates while you speak; finalized text is grouped after a short pause.</p>
         <div id="lines" class="lines" aria-live="polite"><p class="empty">Transcript lines will appear here.</p></div>
         <button id="download-transcript" class="outline" disabled>Download transcript</button>
       </section>
-      <footer>Only transcript downloads are saved to your device. Meeting audio is not recorded by this app.</footer>
+      <footer>Only transcript downloads are saved to your device. Microphone is not recorded by this app.</footer>
     </main>
-    <script type="module" src="/static/app.js?v=10"></script>
+    <script type="module" src="/static/app.js?v=15"></script>
   </body>
 </html>
