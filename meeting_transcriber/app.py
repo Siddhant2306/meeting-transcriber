@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import logging
 from pathlib import Path
 from contextlib import asynccontextmanager
 
@@ -13,6 +14,16 @@ from .live import router as live_router
 from .transcription import create_transcriber
 
 ROOT = Path(__file__).resolve().parent
+
+# Uvicorn's default level can leave application INFO logs hidden. Keep the
+# pipeline diagnostics visible in the same terminal as the server.
+app_logger = logging.getLogger("meeting_transcriber")
+app_logger.setLevel(logging.INFO)
+if not app_logger.handlers:
+    console = logging.StreamHandler()
+    console.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    app_logger.addHandler(console)
+app_logger.propagate = False
 
 
 @asynccontextmanager

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "meeting-transcriber"
 version = "0.1.0"
 description = "Local-first meeting recording and live transcription workspace"
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 dependencies = [
   "fastapi>=0.115,<1",
   "uvicorn[standard]>=0.30,<1",
