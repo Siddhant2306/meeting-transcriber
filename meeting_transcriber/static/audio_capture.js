@@ -1,10 +1,41 @@
 export async function requestAudioInputs() {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: { ideal: 1 }, noiseSuppression: { ideal: true }, echoCancellation: { ideal: false }, autoGainControl: { ideal: true } }, video: false });
+  const microphoneBase = { channelCount: { ideal: 1 } };
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        ...microphoneBase,
+        noiseSuppression: { exact: true },
+        echoCancellation: { exact: true },
+        autoGainControl: { exact: false },
+      },
+      video: false,
+    });
+    console.info("[audio] required noise suppression and echo cancellation enabled; automatic gain disabled");
+  } catch (reason) {
+    if (!["OverconstrainedError", "NotSupportedError", "TypeError"].includes(reason?.name)) {
+      throw reason;
+    }
+    console.warn("[audio] required microphone processing was unavailable; retrying with browser preferences", reason);
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        ...microphoneBase,
+        noiseSuppression: { ideal: true },
+        echoCancellation: { ideal: true },
+        autoGainControl: { ideal: false },
+      },
+      video: false,
+    });
+  }
   if (!stream.getAudioTracks().length) {
     stream.getTracks().forEach((track) => track.stop());
     throw new Error("No microphone audio track is available. Check the Windows microphone input.");
   }
-  console.info("[audio] microphone permission granted", stream.getAudioTracks().map((track) => track.label));
+  const tracks = stream.getAudioTracks();
+  console.info("[audio] microphone permission granted", tracks.map((track) => ({
+    label: track.label,
+    settings: track.getSettings(),
+  })));
   return [{ id: 1, stream }];
 }
 

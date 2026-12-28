@@ -1,4 +1,4 @@
-import { connectPcmSources, requestAudioInputs, stopAudioInputs } from "./audio_capture.js?v=4";
+import { connectPcmSources, requestAudioInputs, stopAudioInputs } from "./audio_capture.js?v=5";
 import { createTranscriptView } from "./transcript_view.js";
 
 const language = document.querySelector("#language");
@@ -7,7 +7,11 @@ const stop = document.querySelector("#stop");
 const status = document.querySelector("#status");
 const error = document.querySelector("#error");
 const modelBadge = document.querySelector(".model-state");
-const transcriptView = createTranscriptView(document.querySelector("#lines"), document.querySelector("#download-transcript"));
+const transcriptView = createTranscriptView(
+  document.querySelector("#lines"),
+  document.querySelector("#download-transcript"),
+  document.querySelector("#raw-lines"),
+);
 let audioInputs = [];
 let liveSocket;
 let liveContext;
@@ -81,7 +85,7 @@ async function waitForModel(inputs, epoch) {
       if (model.status === "error") throw new Error(model.message || "The ASR model failed to load.");
       if (model.status === "ready") {
         modelBadge.textContent = `GPU ready · ${model.device} · ${model.vram_total_gb} GB`;
-        modelBadge.title = model.message || "Local Whisper Small ASR status";
+        modelBadge.title = model.message || "Local Srota Hinglish ASR status";
         break;
       }
       status.textContent = "Waiting for the local speech model to load…";
@@ -141,7 +145,7 @@ async function waitForModel(inputs, epoch) {
       }
       return;
     }
-    if (update.type === "partial" || update.type === "final") {
+    if (update.type === "partial" || update.type === "final" || update.type === "discard") {
       console.info(`[transcript] ${update.type} chars=${update.text?.length || 0}`);
       transcriptView.update(update);
     } else if (update.type === "warning" || update.type === "error" || update.type === "unavailable") {
@@ -185,7 +189,7 @@ async function showModelStatus() {
     modelBadge.textContent = model.status === "ready"
       ? `GPU ready · ${model.device} · ${model.vram_total_gb} GB`
       : model.status === "loading" ? "Loading local models…" : "Local ASR unavailable";
-    modelBadge.title = model.message || "Local Whisper Small ASR";
+    modelBadge.title = model.message || "Local Srota Hinglish ASR";
     if (model.status !== "ready") setTimeout(showModelStatus, 1500);
   } catch (reason) {
     modelBadge.textContent = "Waiting for local app…";
