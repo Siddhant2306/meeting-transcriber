@@ -1,16 +1,22 @@
-export function createTranscriptView(lines, downloadButton) {
+export function createTranscriptView(lines, downloadButton, rawLines) {
   const rows = [];
   const pendingRows = new Map();
   let activeRow = null;
+  let activeRawRow = null;
 
   function reset() {
     rows.length = 0;
     pendingRows.clear();
     activeRow = null;
+    activeRawRow = null;
     downloadButton.disabled = true;
     lines.replaceChildren(Object.assign(document.createElement("p"), {
       className: "empty",
       textContent: "Transcript lines will appear here.",
+    }));
+    rawLines.replaceChildren(Object.assign(document.createElement("p"), {
+      className: "empty",
+      textContent: "Raw model text will appear here.",
     }));
   }
 
@@ -18,11 +24,20 @@ export function createTranscriptView(lines, downloadButton) {
     if (lines.querySelector(".empty")) lines.replaceChildren();
     const kind = update.kind || update.type;
     const streamId = String(update.stream_id ?? "default");
+    if (kind === "discard") {
+      const pending = pendingRows.get(streamId);
+      if (pending) {
+        pending.element.remove();
+        pendingRows.delete(streamId);
+      }
+      return;
+    }
     const label = update.speaker || (Number.isInteger(update.speaker_id)
       ? `Speaker ${update.speaker_id + 1}`
       : "Speaker");
-    const textValue = update.text?.trim();
-    if (!textValue) return;
+    const textValue = update.text?.trim() || "";
+    const rawText = update.raw_text?.trim() || "";
+    if (!textValue && !(kind === "final" && rawText)) return;
 
     if (kind === "partial") {
       let row = pendingRows.get(streamId);
@@ -36,6 +51,9 @@ export function createTranscriptView(lines, downloadButton) {
       return;
     }
     if (kind !== "final") return;
+
+    if (rawText) appendRaw(label, rawText);
+    if (!textValue) return;
 
     const pending = pendingRows.get(streamId);
     pendingRows.delete(streamId);
@@ -65,6 +83,24 @@ export function createTranscriptView(lines, downloadButton) {
     if (rows.length) {
       downloadButton.disabled = false;
     }
+  }
+
+  function appendRaw(label, textValue) {
+    if (rawLines.querySelector(".empty")) rawLines.replaceChildren();
+    if (activeRawRow?.speakerLabel === label) {
+      activeRawRow.textValue += ` ${textValue}`;
+      activeRawRow.text.textContent = activeRawRow.textValue;
+      return;
+    }
+    const element = document.createElement("article");
+    element.className = "line";
+    const speaker = document.createElement("strong");
+    speaker.textContent = label;
+    const text = document.createElement("p");
+    text.textContent = textValue;
+    element.append(speaker, text);
+    rawLines.append(element);
+    activeRawRow = { speakerLabel: label, textValue, text };
   }
 
   function makeRow(streamId, label, textValue, pending) {

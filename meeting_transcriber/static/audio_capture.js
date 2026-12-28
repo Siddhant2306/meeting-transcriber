@@ -1,30 +1,57 @@
 export async function requestAudioInputs() {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-  const tracks = stream.getAudioTracks();
-  if (!tracks.length) {
+  const microphoneBase = { channelCount: { ideal: 1 } };
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        ...microphoneBase,
+        noiseSuppression: { exact: true },
+        echoCancellation: { exact: true },
+        autoGainControl: { exact: false },
+      },
+      video: false,
+    });
+    console.info("[audio] required noise suppression and echo cancellation enabled; automatic gain disabled");
+  } catch (reason) {
+    if (!["OverconstrainedError", "NotSupportedError", "TypeError"].includes(reason?.name)) {
+      throw reason;
+    }
+    console.warn("[audio] required microphone processing was unavailable; retrying with browser preferences", reason);
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        ...microphoneBase,
+        noiseSuppression: { ideal: true },
+        echoCancellation: { ideal: true },
+        autoGainControl: { ideal: false },
+      },
+      video: false,
+    });
+  }
+  if (!stream.getAudioTracks().length) {
     stream.getTracks().forEach((track) => track.stop());
     throw new Error("No microphone audio track is available. Check the Windows microphone input.");
   }
-  console.info("[audio] microphone permission granted", tracks.map((track) => ({ label: track.label, enabled: track.enabled, muted: track.muted })));
+  const tracks = stream.getAudioTracks();
+  console.info("[audio] microphone permission granted", tracks.map((track) => ({
+    label: track.label,
+    settings: track.getSettings(),
+  })));
   return [{ id: 1, stream }];
 }
 
 export function stopAudioInputs(inputs) {
-  for (const { stream } of inputs) {
-    stream.getTracks().forEach((track) => track.stop());
-  }
+  for (const { stream } of inputs) stream.getTracks().forEach((track) => track.stop());
 }
 
 export async function connectPcmSources(context, inputs, frameSamples, onFrame) {
   const sources = [];
   const processors = [];
-  const silentOutputs = [];
-
+  const muteNodes = [];
   for (const input of inputs) {
     const source = context.createMediaStreamSource(input.stream);
     const processor = context.createScriptProcessor(frameSamples, 1, 1);
-    const silentOutput = context.createGain();
-    silentOutput.gain.value = 0;
+    const mute = context.createGain();
+    mute.gain.value = 0;
     processor.onaudioprocess = (event) => {
       const samples = event.inputBuffer.getChannelData(0);
       const pcm = new Int16Array(samples.length);
@@ -40,20 +67,20 @@ export async function connectPcmSources(context, inputs, frameSamples, onFrame) 
       }
     };
     source.connect(processor);
-    processor.connect(silentOutput);
-    silentOutput.connect(context.destination);
+    processor.connect(mute);
+    mute.connect(context.destination);
     sources.push(source);
     processors.push(processor);
-    silentOutputs.push(silentOutput);
+    muteNodes.push(mute);
   }
-
-  console.info(`[audio] PCM capture connected at ${context.sampleRate} Hz`);
+  console.info(`[audio] microphone PCM capture connected at ${context.sampleRate} Hz`);
   return () => {
-    processors.forEach((processor) => {
+    for (const processor of processors) {
       processor.onaudioprocess = null;
       processor.disconnect();
-    });
+    }
     sources.forEach((source) => source.disconnect());
-    silentOutputs.forEach((output) => output.disconnect());
+    muteNodes.forEach((mute) => mute.disconnect());
   };
 }
+

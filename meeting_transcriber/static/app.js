@@ -1,4 +1,4 @@
-import { connectPcmSources, requestAudioInputs, stopAudioInputs } from "./audio_capture.js?v=2";
+import { connectPcmSources, requestAudioInputs, stopAudioInputs } from "./audio_capture.js?v=5";
 import { createTranscriptView } from "./transcript_view.js";
 
 const language = document.querySelector("#language");
@@ -6,8 +6,12 @@ const record = document.querySelector("#record");
 const stop = document.querySelector("#stop");
 const status = document.querySelector("#status");
 const error = document.querySelector("#error");
-const lines = document.querySelector("#lines");
-const transcriptView = createTranscriptView(lines, document.querySelector("#download-transcript"));
+const modelBadge = document.querySelector(".model-state");
+const transcriptView = createTranscriptView(
+  document.querySelector("#lines"),
+  document.querySelector("#download-transcript"),
+  document.querySelector("#raw-lines"),
+);
 let audioInputs = [];
 let liveSocket;
 let liveContext;
@@ -19,11 +23,11 @@ let starting = false;
 let sentFrames = 0;
 
 function updateControls() {
-  const transcriptBusy = Boolean(liveSocket && liveSocket.readyState !== WebSocket.CLOSED);
-  const sessionBusy = starting || sessionActive || transcriptBusy;
-  record.disabled = Boolean(sessionBusy);
-  stop.disabled = !sessionBusy || starting;
-  language.disabled = Boolean(sessionBusy);
+  const socketBusy = Boolean(liveSocket && liveSocket.readyState !== WebSocket.CLOSED);
+  const busy = starting || sessionActive || socketBusy;
+  record.disabled = Boolean(busy);
+  stop.disabled = !busy || starting;
+  language.disabled = Boolean(busy);
 }
 
 record.addEventListener("click", async () => {
@@ -40,16 +44,15 @@ record.addEventListener("click", async () => {
       stream.getTracks().forEach((track) => track.addEventListener("ended", () => stopSession("Microphone was disconnected.")));
     }
     startLiveTranscript(audioInputs);
-    status.textContent = "Starting live microphone transcription. Audio is not being saved.";
-    starting = false;
-    updateControls();
+    status.textContent = "Starting live microphone transcription. Audio is not saved.";
   } catch (reason) {
     stopAudioInputs(audioInputs);
     audioInputs = [];
     sessionActive = false;
-    error.textContent = reason instanceof Error ? reason.message : "Could not start live transcription.";
+    error.textContent = reason instanceof Error ? reason.message : "Could not start microphone transcription.";
     error.hidden = false;
     status.textContent = "Live transcription did not start.";
+  } finally {
     starting = false;
     updateControls();
   }
@@ -68,62 +71,54 @@ function stopSession(message = "Finishing transcript…") {
 function startLiveTranscript(inputs) {
   const epoch = ++liveEpoch;
   liveStopRequested = false;
+  sentFrames = 0;
   void waitForModel(inputs, epoch);
 }
 
 async function waitForModel(inputs, epoch) {
   while (epoch === liveEpoch && sessionActive) {
-    let modelStatus;
     try {
       const response = await fetch("/api/status", { cache: "no-store" });
       if (!response.ok) throw new Error(`Status request failed (${response.status}).`);
-      modelStatus = await response.json();
-    } catch {
-      status.textContent = "Waiting for the local model service…";
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      continue;
-    }
-    if (epoch !== liveEpoch) return;
-    if (modelStatus.status === "error") {
-      status.textContent = modelStatus.message || "The local model could not load.";
-      stopSession("Transcription unavailable.");
+      const model = await response.json();
+      if (epoch !== liveEpoch) return;
+      if (model.status === "error") throw new Error(model.message || "The ASR model failed to load.");
+      if (model.status === "ready") {
+        modelBadge.textContent = `GPU ready · ${model.device} · ${model.vram_total_gb} GB`;
+        modelBadge.title = model.message || "Local Srota Hinglish ASR status";
+        break;
+      }
+      status.textContent = "Waiting for the local speech model to load…";
+    } catch (reason) {
+      error.textContent = reason instanceof Error ? reason.message : "Local model status unavailable.";
+      error.hidden = false;
+      status.textContent = "Transcription unavailable.";
+      stopSession();
       return;
     }
-    if (modelStatus.status === "ready") break;
-    status.textContent = "Audio is ready. Waiting for the local models to finish loading…";
     await new Promise((resolve) => setTimeout(resolve, 1500));
   }
   if (epoch !== liveEpoch || !sessionActive) return;
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
   liveSocket = new WebSocket(`${scheme}//${location.host}/live?consent=yes&language=${encodeURIComponent(language.value)}`);
-  liveSocket.onopen = () => {
-    if (epoch === liveEpoch && sessionActive) status.textContent = "Connected to the local app. Starting audio capture…";
-  };
+  liveSocket.onopen = () => console.info(`[ws] connected; source language=${language.value}`);
   liveSocket.onmessage = async ({ data }) => {
     let update;
     try { update = JSON.parse(data); } catch { return; }
     if (update.type === "state") {
       const labels = {
         CONNECTING: "Connecting to local transcription…",
-        CAPTURING: "Listening to microphone for speech.",
-        TRANSCRIBING: "Transcribing speech locally…",
+        CAPTURING: "Listening to microphone…",
+        TRANSCRIBING: "Transcribing locally…",
         FINALIZING: "Finishing the current transcript line…",
-        STOPPED: "Transcription stopped.",
+        STOPPED: "Live transcript stopped.",
         ERROR: update.detail || "Transcription error.",
       };
       status.textContent = labels[update.state] || update.detail || update.state;
       if (update.state === "STOPPED") {
         sessionActive = false;
         cleanupLiveTranscript();
-        status.textContent = "Live transcript stopped.";
       }
-      return;
-    }
-    if (update.type === "unavailable") {
-      document.querySelector(".model-state").textContent = "GPU model unavailable";
-      error.textContent = update.message || "Local transcription is unavailable.";
-      error.hidden = false;
-      stopSession("Transcription unavailable.");
       return;
     }
     if (update.type === "ready") {
@@ -131,54 +126,36 @@ async function waitForModel(inputs, epoch) {
         liveContext = new AudioContext({ sampleRate: update.sample_rate });
         await liveContext.resume();
         if (liveContext.sampleRate !== update.sample_rate) throw new Error("Browser could not open the local transcription audio format.");
-        disconnectAudio = await connectPcmSources(
-          liveContext,
-          inputs,
-          update.frame_samples,
-          (inputId, pcm, rms) => {
-            if (liveSocket?.readyState !== WebSocket.OPEN) return;
-            const packet = new Uint8Array(pcm.byteLength + 1);
-            packet[0] = inputId;
-            packet.set(new Uint8Array(pcm), 1);
-            liveSocket.send(packet);
-            sentFrames += 1;
-            if (sentFrames === 1 || sentFrames % 100 === 0) {
-              console.info(`[audio] sent ${sentFrames} PCM frames; rms=${rms.toFixed(4)}`);
-              status.textContent = `Microphone active · level ${(rms * 100).toFixed(1)}%`;
-            }
-          },
-        );
-        document.querySelector(".model-state").textContent = "Local model active";
-        status.textContent = "Transcribing microphone audio live. Audio is not saved.";
+        disconnectAudio = await connectPcmSources(liveContext, inputs, update.frame_samples, (inputId, pcm, rms) => {
+          if (liveSocket?.readyState !== WebSocket.OPEN) return;
+          const packet = new Uint8Array(pcm.byteLength + 1);
+          packet[0] = inputId;
+          packet.set(new Uint8Array(pcm), 1);
+          liveSocket.send(packet);
+          sentFrames += 1;
+          if (sentFrames === 1 || sentFrames % 100 === 0) {
+            console.info(`[audio] sent=${sentFrames} PCM frames rms=${rms.toFixed(4)}`);
+            status.textContent = `Microphone active · input level ${(rms * 100).toFixed(1)}%`;
+          }
+        });
       } catch (reason) {
-        error.textContent = reason instanceof Error ? reason.message : "Could not start local transcript audio.";
+        error.textContent = reason instanceof Error ? reason.message : "Could not start local microphone capture.";
         error.hidden = false;
-        stopSession("Live transcription failed.");
+        stopSession("Microphone capture failed.");
       }
+      return;
     }
-    if (update.type === "partial" || update.type === "final") {
-      console.info(`[transcript] ${update.type}: ${update.text?.length || 0} characters`);
+    if (update.type === "partial" || update.type === "final" || update.type === "discard") {
+      console.info(`[transcript] ${update.type} chars=${update.text?.length || 0}`);
       transcriptView.update(update);
-    }
-    if (update.type === "unsupported") {
-      error.textContent = update.source_language === "unknown"
-        ? "Could not confidently detect the spoken language. Try a longer, clearer speech segment."
-        : `Could not transcribe detected language '${update.source_language || "unknown"}'.`;
-      error.hidden = false;
-    }
-    if (update.type === "warning") {
-      error.textContent = update.message || "Audio processing is behind.";
-      error.hidden = false;
-    }
-    if (update.type === "error") {
+    } else if (update.type === "warning" || update.type === "error" || update.type === "unavailable") {
       error.textContent = update.message || "Local transcription failed.";
       error.hidden = false;
     }
   };
   liveSocket.onerror = () => {
-    error.textContent = "Could not connect to the local transcription server. Check that it is running at 127.0.0.1:8765.";
+    error.textContent = "Could not connect to the local transcription server at 127.0.0.1:8765.";
     error.hidden = false;
-    status.textContent = "Live transcription did not start.";
   };
   liveSocket.onclose = () => {
     sessionActive = false;
@@ -189,7 +166,7 @@ async function waitForModel(inputs, epoch) {
 function stopLiveTranscript() {
   if (liveStopRequested) return;
   liveStopRequested = true;
-  liveEpoch++;
+  liveEpoch += 1;
   if (liveSocket?.readyState === WebSocket.OPEN) liveSocket.send("stop");
   else cleanupLiveTranscript();
 }
@@ -206,18 +183,17 @@ function cleanupLiveTranscript() {
 }
 
 async function showModelStatus() {
-  const badge = document.querySelector(".model-state");
   try {
     const response = await fetch("/api/status", { cache: "no-store" });
     const model = await response.json();
-    badge.textContent = model.status === "ready"
+    modelBadge.textContent = model.status === "ready"
       ? `GPU ready · ${model.device} · ${model.vram_total_gb} GB`
-      : model.status === "loading" ? "Loading local models…" : "Local model unavailable";
-    badge.title = model.message || `IndicConformer ASR`;
+      : model.status === "loading" ? "Loading local models…" : "Local ASR unavailable";
+    modelBadge.title = model.message || "Local Srota Hinglish ASR";
     if (model.status !== "ready") setTimeout(showModelStatus, 1500);
   } catch (reason) {
-    badge.textContent = "Waiting for local app…";
-    badge.title = reason instanceof Error ? reason.message : "Status endpoint unavailable";
+    modelBadge.textContent = "Waiting for local app…";
+    modelBadge.title = reason instanceof Error ? reason.message : "Status endpoint unavailable";
     setTimeout(showModelStatus, 1500);
   }
 }

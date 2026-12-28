@@ -1,9 +1,9 @@
 """Explicit lifecycle state machine for one live transcription session."""
 
-from enum import StrEnum
+from enum import Enum
 
 
-class TranscriptState(StrEnum):
+class TranscriptState(str, Enum):
     IDLE = "IDLE"
     CONNECTING = "CONNECTING"
     CAPTURING = "CAPTURING"
