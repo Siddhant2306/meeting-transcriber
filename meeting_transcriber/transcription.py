@@ -135,6 +135,7 @@ class StreamingTranscriber:
                     yield TranscriptUpdate("discard", "", None, "ME · draft", source_language)
                 buffer = bytearray(buffer[max_bytes - overlap_bytes:])
                 has_overlap = True
+                last_partial_at = time.monotonic()
 
             if silence_samples >= end_silence_samples:
                 if buffer:
